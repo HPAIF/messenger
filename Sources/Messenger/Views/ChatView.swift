@@ -94,7 +94,7 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 14) {   // not lazy: only a page of messages is shown, and exact heights keep bubbles from overlapping
                         if conversation.messages.isEmpty {
                             Text(conversation.isGroup
                                  ? "Members answer only when your message concerns them. Write @name to ask one member directly; they can @mention each other too."

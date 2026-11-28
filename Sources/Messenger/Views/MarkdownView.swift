@@ -156,39 +156,34 @@ struct MarkdownTable: View {
     let rows: [[String]]
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(header.indices, id: \.self) { c in
-                        cell(header[c], column: c).fontWeight(.semibold)
-                    }
-                }
-                .background(Color.primary.opacity(0.08))
-                ForEach(rows.indices, id: \.self) { r in
-                    GridRow {
-                        ForEach(header.indices, id: \.self) { c in
-                            cell(rows[r][c], column: c)
-                        }
-                    }
-                    .background(r.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.03))
+        TableLayout(columns: header.count) {
+            ForEach(header.indices, id: \.self) { c in
+                cell(header[c], column: c, fill: Color.primary.opacity(0.08)).fontWeight(.semibold)
+            }
+            ForEach(rows.indices, id: \.self) { r in
+                ForEach(header.indices, id: \.self) { c in
+                    cell(rows[r][c], column: c,
+                         fill: r.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.03))
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .contextMenu {
+        }
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .contextMenu {
             Button("Copy table (for Numbers, Excel, Sheets)") { copy(tabSeparated) }
             Button("Copy as Markdown") { copy(markdown) }
         }
         .help("Right-click to copy the table")
     }
 
-    private func cell(_ text: String, column: Int) -> some View {
+    private func cell(_ text: String, column: Int, fill: Color) -> some View {
         Text(inlineMarkdown(text))
             .textSelection(.enabled)
             .multilineTextAlignment(textAlignment(column))
-            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: frameAlignment(column))
+            .background(fill)
             .overlay(alignment: .trailing) {
                 if column < header.count - 1 { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1) }
             }
@@ -230,5 +225,77 @@ struct MarkdownTable: View {
     private func copy(_ string: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
+    }
+}
+
+/// Lays out table cells (row by row) with column widths worked out from the available width,
+/// and measures each row at exactly those widths, so the reported height always matches what
+/// is drawn (SwiftUI's Grid can measure wrapped text at one width and draw it at another).
+struct TableLayout: Layout {
+    let columns: Int
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = columnWidths(for: proposal.width, subviews: subviews)
+        let height = rowHeights(widths: widths, subviews: subviews).reduce(0, +)
+        return CGSize(width: widths.reduce(0, +), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = columnWidths(for: bounds.width, subviews: subviews)
+        let heights = rowHeights(widths: widths, subviews: subviews)
+        var y = bounds.minY
+        for (r, height) in heights.enumerated() {
+            var x = bounds.minX
+            for c in 0..<columns {
+                let index = r * columns + c
+                guard index < subviews.count else { break }
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading,
+                                      proposal: ProposedViewSize(width: widths[c], height: height))
+                x += widths[c]
+            }
+            y += height
+        }
+    }
+
+    /// Ideal width per column; if they don't fit, narrow columns keep their width and the wide
+    /// ones share the rest in proportion. If there is room to spare, it is shared out too.
+    private func columnWidths(for available: CGFloat?, subviews: Subviews) -> [CGFloat] {
+        guard columns > 0 else { return [] }
+        var ideal = Array(repeating: CGFloat(0), count: columns)
+        for (i, view) in subviews.enumerated() {
+            ideal[i % columns] = max(ideal[i % columns], ceil(view.sizeThatFits(.unspecified).width))
+        }
+        guard let available, available.isFinite, available > 0 else { return ideal }
+        let total = ideal.reduce(0, +)
+        if total <= available {
+            let extra = available - total
+            return ideal.map { $0 + (total > 0 ? extra * $0 / total : extra / CGFloat(columns)) }
+        }
+        var widths = ideal
+        var fixed = Set<Int>()
+        while true {
+            let flexible = (0..<columns).filter { !fixed.contains($0) }
+            let remaining = available - fixed.reduce(0) { $0 + widths[$1] }
+            let share = remaining / CGFloat(max(flexible.count, 1))
+            let narrow = flexible.filter { ideal[$0] <= share }
+            if narrow.isEmpty {
+                let flexIdeal = flexible.reduce(0) { $0 + ideal[$1] }
+                for c in flexible { widths[c] = max(40, floor(remaining * ideal[c] / max(flexIdeal, 1))) }
+                return widths
+            }
+            narrow.forEach { fixed.insert($0); widths[$0] = ideal[$0] }
+        }
+    }
+
+    private func rowHeights(widths: [CGFloat], subviews: Subviews) -> [CGFloat] {
+        let rowCount = (subviews.count + columns - 1) / max(columns, 1)
+        return (0..<rowCount).map { r in
+            (0..<columns).reduce(CGFloat(0)) { height, c in
+                let index = r * columns + c
+                guard index < subviews.count else { return height }
+                let size = subviews[index].sizeThatFits(ProposedViewSize(width: widths[c], height: nil))
+                return max(height, ceil(size.height))
+            }
+        }
     }
 }

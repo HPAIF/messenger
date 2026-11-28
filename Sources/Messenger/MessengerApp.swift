@@ -11,8 +11,18 @@ enum Main {
         if let i = CommandLine.arguments.firstIndex(of: "--render-markdown"), CommandLine.arguments.count > i + 2 {
             MainActor.assumeIsolated {
                 let source = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
-                let renderer = ImageRenderer(content: MarkdownView(text: source).padding(16).frame(width: 640)
-                    .background(Color.white).environment(\.colorScheme, .light))
+                // Laid out like a chat bubble with a message below it, so overlaps show.
+                let content = VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .top) {
+                        MarkdownView(text: source)
+                            .padding(10)
+                            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        Spacer(minLength: 40)
+                    }
+                    Text("Next message").padding(10).background(Color.red.opacity(0.5))
+                }
+                .padding(16).frame(width: 900).background(Color.white).environment(\.colorScheme, .light)
+                let renderer = ImageRenderer(content: content)
                 renderer.scale = 2
                 if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                    let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
