@@ -21,6 +21,7 @@ struct ChatView: View {
     /// The opening scroll has landed; before that nothing is marked read or paged in.
     @State private var opened = false
     @State private var loadingEarlier = false
+    @State private var mentions = MentionController()
 
     nonisolated private static let pageSize = 30
     private static let markerAnchor = "unread-marker"
@@ -40,7 +41,16 @@ struct ChatView: View {
                 }
                 Divider()
                 composer(isGroup: conversation.isGroup)
+                    .overlay(alignment: .topLeading) {
+                        if mentions.isActive {
+                            MentionSuggestionList(controller: mentions)
+                                .alignmentGuide(.top) { $0[.bottom] + 4 }
+                                .padding(.leading, 40)
+                        }
+                    }
             }
+            .onAppear { updateMentionCandidates(conversation) }
+            .onChange(of: conversation.participants) { updateMentionCandidates(conversation) }
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: handleDrop)
             .overlay {
                 if dropTargeted {
@@ -291,7 +301,7 @@ struct ChatView: View {
                 .help("Attach files (or drop them on the chat)")
                 .padding(.bottom, 8)
 
-                ComposerTextView(text: $draft, height: $composerHeight, onSubmit: send)
+                ComposerTextView(text: $draft, height: $composerHeight, mentions: mentions, onSubmit: send)
                     .frame(height: composerHeight)
                     .overlay(alignment: .topLeading) {
                         if draft.isEmpty {
@@ -321,6 +331,11 @@ struct ChatView: View {
             }
         }
         .padding(12)
+    }
+
+    /// Group chats suggest their members after `@`.
+    private func updateMentionCandidates(_ conversation: Conversation) {
+        mentions.candidates = conversation.isGroup ? conversation.participants.map { model.agent($0) } : []
     }
 
     private func send() {

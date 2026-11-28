@@ -84,6 +84,21 @@ enum SelfTest {
         check(MessageTime.label(now.addingTimeInterval(-86_400)).hasPrefix("Yesterday"), "yesterday is labelled")
         check(MessageTime.label(now.addingTimeInterval(-400 * 86_400)).contains(String(Calendar.current.component(.year, from: now.addingTimeInterval(-400 * 86_400)))), "older messages show the year")
 
+        // @mention suggestions
+        print("\n[2d] @mention suggestions")
+        let lawyer = Agent(id: "ai-lawyer:lawyer", plugin: "ai-lawyer", marketplace: "", name: "lawyer", title: "Lawyer", description: "")
+        let lead = Agent(id: "ai-lead:lead", plugin: "ai-lead", marketplace: "", name: "lead", title: "Lead", description: "")
+        let accountant = Agent(id: "ai-accountant:accountant", plugin: "ai-accountant", marketplace: "", name: "accountant", title: "Accountant", description: "")
+        let team = [lawyer, lead, accountant]
+        check(MentionController.activeToken(in: "hi @la", cursor: 6).map { $0.at == 3 && $0.query == "la" } == true, "\"hi @la\" is a mention being typed")
+        check(MentionController.activeToken(in: "@", cursor: 1)?.query == "", "a lone @ opens the list")
+        check(MentionController.activeToken(in: "me@acc", cursor: 6) == nil, "e-mail addresses are ignored")
+        check(MentionController.activeToken(in: "@lawyer hi", cursor: 10) == nil, "no list after the mention is finished")
+        check(MentionController.match("la", in: team).map(\.name) == ["lawyer"], "@la → lawyer")
+        check(MentionController.match("l", in: team).map(\.name) == ["lawyer", "lead"], "@l → lawyer, lead")
+        check(MentionController.match("ai-a", in: team).map(\.name) == ["accountant"], "@ai-a → accountant (by plugin)")
+        check(MentionController.match("", in: team).count == 3, "@ alone lists everyone")
+
         // 3. One tiny real call, no agent, in a temporary folder
         print("\n[3] Real call: claude -p \"Reply with exactly: pong\" (no agent, temp folder)")
         guard let claude = ClaudeLocator.detect() else {

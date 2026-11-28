@@ -5,11 +5,13 @@ import SwiftUI
 /// - Enter sends (`onSubmit`).
 /// - Shift+Enter or Option+Enter inserts a new line at the cursor.
 /// - While an input method is composing (marked text), Enter is left to the input method.
+/// - With `mentions`, typing `@` suggests members (see `MentionController`).
 /// Grows with its content from one line up to `maxLines`, then scrolls.
 struct ComposerTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var height: CGFloat
     var maxLines: Int = 8
+    var mentions: MentionController? = nil
     var onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -34,6 +36,7 @@ struct ComposerTextView: NSViewRepresentable {
         textView.string = text
 
         context.coordinator.textView = textView
+        mentions?.textView = textView
         DispatchQueue.main.async {
             textView.window?.makeFirstResponder(textView)
             context.coordinator.recalculateHeight()
@@ -61,9 +64,32 @@ struct ComposerTextView: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             parent.text = textView.string
             recalculateHeight()
+            parent.mentions?.update()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            parent.mentions?.update()
+        }
+
+        /// Space after a partly typed `@name` completes it.
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+            guard replacementString == " ", !textView.hasMarkedText(),
+                  let mentions = parent.mentions, mentions.canCompleteOnSpace else { return true }
+            mentions.pick()
+            return false
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if let mentions = parent.mentions, mentions.isActive, !textView.hasMarkedText() {
+                switch selector {
+                case #selector(NSResponder.moveUp(_:)): mentions.move(-1); return true
+                case #selector(NSResponder.moveDown(_:)): mentions.move(1); return true
+                case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+                    mentions.pick(); return true
+                case #selector(NSResponder.cancelOperation(_:)): mentions.dismiss(); return true
+                default: break
+                }
+            }
             guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
             if textView.hasMarkedText() { return false }
             let flags = NSApp.currentEvent?.modifierFlags ?? []
