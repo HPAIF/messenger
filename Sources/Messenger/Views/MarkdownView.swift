@@ -233,6 +233,8 @@ struct MarkdownTable: View {
 /// is drawn (SwiftUI's Grid can measure wrapped text at one width and draw it at another).
 struct TableLayout: Layout {
     let columns: Int
+    static let minColumn: CGFloat = 40
+    static let maxIdealColumn: CGFloat = 360
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let widths = columnWidths(for: proposal.width, subviews: subviews)
@@ -265,7 +267,10 @@ struct TableLayout: Layout {
         for (i, view) in subviews.enumerated() {
             ideal[i % columns] = max(ideal[i % columns], ceil(view.sizeThatFits(.unspecified).width))
         }
-        guard let available, available.isFinite, available > 0 else { return ideal }
+        // Asked for the ideal size (nil or infinite width): long cells are capped so the table
+        // never asks for more than a readable width. Asked for the minimum (0) or anything
+        // smaller than the ideal: shrink below, never report more than was offered.
+        guard let available, available.isFinite else { return ideal.map { min($0, Self.maxIdealColumn) } }
         let total = ideal.reduce(0, +)
         if total <= available {
             let extra = available - total
@@ -280,7 +285,7 @@ struct TableLayout: Layout {
             let narrow = flexible.filter { ideal[$0] <= share }
             if narrow.isEmpty {
                 let flexIdeal = flexible.reduce(0) { $0 + ideal[$1] }
-                for c in flexible { widths[c] = max(40, floor(remaining * ideal[c] / max(flexIdeal, 1))) }
+                for c in flexible { widths[c] = max(Self.minColumn, floor(remaining * ideal[c] / max(flexIdeal, 1))) }
                 return widths
             }
             narrow.forEach { fixed.insert($0); widths[$0] = ideal[$0] }

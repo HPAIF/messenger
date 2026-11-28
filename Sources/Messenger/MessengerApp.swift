@@ -22,6 +22,12 @@ enum Main {
                     Text("Next message").padding(10).background(Color.red.opacity(0.5))
                 }
                 .padding(16).frame(width: 900).background(Color.white).environment(\.colorScheme, .light)
+                // The window's minimum width comes from the content's minimum: it must stay small.
+                for (label, width) in [("minimum", CGFloat(0)), ("ideal", nil as CGFloat?)] {
+                    let probe = ImageRenderer(content: MarkdownView(text: source))
+                    probe.proposedSize = ProposedViewSize(width: width, height: nil)
+                    print("\(label) width: \(Int(probe.nsImage?.size.width ?? -1))")
+                }
                 let renderer = ImageRenderer(content: content)
                 renderer.scale = 2
                 if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
