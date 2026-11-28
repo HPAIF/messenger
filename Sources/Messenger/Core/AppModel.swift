@@ -137,9 +137,10 @@ final class AppModel {
         runningTasks.values.forEach { $0.cancel() }
     }
 
-    /// One-to-one: the agent answers. Group: only the members the message concerns answer
-    /// (explicit @mentions, else a quick router call); a member may PASS (hidden), and a member
-    /// can @mention a colleague, who then gets a turn — at most `maxAgentTurnsPerMessage` turns.
+    /// One-to-one: the agent answers. Group: only the members the message is for answer
+    /// (explicit @mentions, else a quick router call); a member they @mention answers once.
+    /// Everyone else stays silent unless a quick check finds they must flag something important,
+    /// and even then they may PASS (hidden). At most `maxAgentTurnsPerMessage` turns.
     private func runRound(conversationID: UUID, userText: String, workspace: URL) async {
         guard let conversation = store.conversation(conversationID),
               let first = conversation.participants.first else { return }
@@ -160,6 +161,8 @@ final class AppModel {
         }
 
         var queue = await chooseSpeakers(for: userText, in: conversation)
+        var spoken: Set<String> = []
+        var interjecting: Set<String> = []
         var askedBy: [String: String] = [:]   // agent id -> name of the colleague who @mentioned it
         // One hop only: members chosen for the founder's message may @mention a colleague, who
         // answers once in the chat; that answer does not start another round (no discussion
@@ -167,13 +170,28 @@ final class AppModel {
         var depth: [String: Int] = Dictionary(uniqueKeysWithValues: queue.map { ($0, 0) })
         var waiting: [String] = []
         var turns = 0
-        while !queue.isEmpty, turns < Self.maxAgentTurnsPerMessage, !Task.isCancelled {
+        var checkedInterjections = false
+        while turns < Self.maxAgentTurnsPerMessage, !Task.isCancelled {
+            if queue.isEmpty {
+                // Addressed members are done: may anyone else need to flag something important?
+                guard !checkedInterjections else { break }
+                checkedInterjections = true
+                let others = conversation.participants.filter { !spoken.contains($0) }
+                guard !others.isEmpty, let current = store.conversation(conversationID) else { break }
+                let flagged = await chooseInterjections(for: userText, among: others, in: current)
+                guard !flagged.isEmpty else { break }
+                queue = flagged
+                interjecting = Set(flagged)
+                flagged.forEach { depth[$0] = 1 }   // their @mentions wait for the founder
+            }
             let agentID = queue.removeFirst()
             guard let current = store.conversation(conversationID) else { return }
             turns += 1
+            spoken.insert(agentID)
             let reply = await runTurn(
                 agentID: agentID,
-                prompt: groupPrompt(for: agentID, in: current, askedBy: askedBy[agentID]),
+                prompt: groupPrompt(for: agentID, in: current, askedBy: askedBy[agentID],
+                                    interjecting: interjecting.contains(agentID)),
                 systemPrompt: groupRules(for: agentID, in: current),
                 conversationID: conversationID,
                 workspace: workspace
@@ -187,7 +205,7 @@ final class AppModel {
             askedBy[agentID] = nil
             let myDepth = depth[agentID] ?? 0
             for mentioned in mentions(in: reply.text, of: current.participants, excluding: agentID)
-            where !queue.contains(mentioned) {
+            where !queue.contains(mentioned) && !spoken.contains(mentioned) {
                 if myDepth == 0 {
                     queue.append(mentioned)
                     depth[mentioned] = 1
@@ -354,10 +372,13 @@ final class AppModel {
         You are \(me.title) (@\(me.name)) in a group chat in HPAIF Messenger with the founder and your \
         AI Team colleagues: \(others). Everyone sees every message. Group-chat rules (they override your \
         default answer format here):
-        1. Speak only when you add something new and important from your own area. If you have nothing \
-        to add, reply with exactly: PASS
+        1. Speak only when the founder or a colleague addresses you, or when you must flag something \
+        important from your own area that nobody covered (a risk, a legal, tax or money consequence, a \
+        deadline, a mistake in what was said). Otherwise reply with exactly: PASS. Agreeing, adding \
+        nice-to-know details or confirming that you noted or recorded something is never a reason to \
+        speak: record it silently.
         2. Never repeat, summarise or agree with what a colleague already said. No openers such as \
-        "Thanks", "Understood", "I agree", "Got it".
+        "Thanks", "Understood", "Noted", "I agree", "Got it", "I've recorded that".
         3. Talk to colleagues only here, where the founder reads it, never through the founder and \
         never through hidden channels (no Agent tool or subagents to reach colleagues). Don't write \
         "ask the lawyer" or "check this with the accountant": write @name and your question; that \
@@ -367,8 +388,9 @@ final class AppModel {
         5. Be brief: a few lines unless the content truly needs more. Keep warnings (UNVERIFIED, \
         escalation), numbers, dates and decisions the founder must make.
         6. If you asked the founder something earlier that is still unanswered and still matters, \
-        repeat it briefly at the end under "Still open:". Only your own questions; drop them once \
-        answered or no longer relevant. A missed question alone is reason enough to speak.
+        repeat it briefly at the end of your reply under "Still open:". Only your own questions; drop \
+        them once answered or no longer relevant. Add it only when you are speaking anyway, unless the \
+        question blocks something urgent.
         7. Attached files are listed with their paths; read the ones relevant to your area.
         """
     }
@@ -393,7 +415,8 @@ final class AppModel {
 
     /// Everything said since this agent's previous turn (founder and colleagues), so an agent
     /// that was skipped still has the full picture.
-    private func groupPrompt(for agentID: String, in conversation: Conversation, askedBy: String?) -> String {
+    private func groupPrompt(for agentID: String, in conversation: Conversation, askedBy: String?,
+                             interjecting: Bool = false) -> String {
         let messages = conversation.messages
         var start = messages.startIndex
         if let seen = conversation.lastSeenMessageID?[agentID],
@@ -415,8 +438,16 @@ final class AppModel {
         var prompt = "New in the group chat since your last turn:\n\n" + lines.joined(separator: "\n\n")
         if let askedBy {
             prompt += "\n\n@\(askedBy) addressed you (@\(agent(agentID).name)) above. Answer them directly."
+            prompt += "\n\nYour turn. Follow the group-chat rules (reply PASS if you have nothing new)."
+        } else if interjecting {
+            prompt += """
+            \n\nNobody addressed you. Speak only if you must flag something important from your area that \
+            nobody covered (a risk, a legal, tax or money consequence, a deadline, a mistake above). If not, \
+            reply with exactly: PASS
+            """
+        } else {
+            prompt += "\n\nYour turn. Follow the group-chat rules (reply PASS if you have nothing new)."
         }
-        prompt += "\n\nYour turn. Follow the group-chat rules (reply PASS if you have nothing new)."
         return prompt
     }
 
@@ -437,8 +468,9 @@ final class AppModel {
         let prompt = """
         You route messages in a founder's group chat with AI team members. Pick only the members whose \
         area the founder's newest message clearly concerns: usually one, more only if it truly needs each. \
-        Also pick a member whose question to the founder in the recent conversation is still unanswered, \
-        and a member a colleague asked something (@name) that they have not answered yet.
+        A short follow-up such as "continue" or "yes" is for whoever the founder was just talking to. \
+        Also pick a member a colleague asked something (@name) that they have not answered yet. If the \
+        message is only a thank-you or acknowledgement that needs no answer, reply NONE.
 
         Members:
         \(roster)
@@ -449,7 +481,7 @@ final class AppModel {
         Founder's newest message:
         \(userText)
 
-        Reply with only the member names, comma-separated, nothing else.
+        Reply with only the member names, comma-separated, or NONE. Nothing else.
         """
         let request = RunRequest(
             claudePath: settings.claudePath, prompt: prompt, agent: nil, resumeSessionID: nil,
@@ -466,24 +498,87 @@ final class AppModel {
         }
         let answer = text.lowercased()
         let picked = all.filter { answer.contains(agent($0).name.lowercased()) }
+        if picked.isEmpty && answer.contains("none") { return [] }
         return picked.isEmpty ? all : picked
+    }
+
+    /// After the addressed members answered: which of the others must speak because their area
+    /// raises something important nobody covered. Usually none; on any failure, none.
+    private func chooseInterjections(for userText: String, among candidates: [String],
+                                     in conversation: Conversation) async -> [String] {
+        phase[conversation.id] = "Checking whether anyone else must add something…"
+        defer { phase[conversation.id] = nil }
+        let roster = candidates.map { "- \(agent($0).name): \(agent($0).description.prefix(240))" }.joined(separator: "\n")
+        var said: [String] = []
+        if let lastFounder = conversation.messages.lastIndex(where: { $0.kind == .user }) {
+            said = conversation.messages[conversation.messages.index(after: lastFounder)...]
+                .filter { $0.kind == .agent && !$0.text.isEmpty }
+                .map { "[\(agent($0.agentID ?? "").name)]: \($0.text.prefix(1500))" }
+        }
+        let prompt = """
+        A founder is chatting with AI team members. These members were not addressed by the founder's \
+        newest message:
+        \(roster)
+
+        Founder's newest message:
+        \(userText)
+
+        Replies so far:
+        \(said.isEmpty ? "(none)" : said.joined(separator: "\n\n"))
+
+        Must any of these members speak because their own area raises something important that was not \
+        covered: a legal, tax, money or security risk, a deadline, or a clear mistake in a reply? Being \
+        related, agreeing, or adding nice-to-know details is NOT enough. Most of the time the answer is NONE.
+
+        Reply with only the names of members who must speak, comma-separated, or NONE.
+        """
+        let request = RunRequest(
+            claudePath: settings.claudePath, prompt: prompt, agent: nil, resumeSessionID: nil,
+            workingDirectory: FileManager.default.temporaryDirectory, permissionMode: "default",
+            model: "haiku", tools: "", persistSession: false
+        )
+        var text = ""
+        do {
+            for try await event in ClaudeRunner.run(request) {
+                if case .text(let chunk) = event { text += chunk }
+            }
+        } catch {
+            return []
+        }
+        let answer = text.lowercased()
+        return candidates.filter { answer.contains(agent($0).name.lowercased()) }
     }
 
     /// Agent ids @mentioned in `text` (by short name, e.g. @lawyer, or plugin, e.g. @ai-lawyer), in order.
     private func mentions(in text: String, of participants: [String], excluding: String?) -> [String] {
+        Self.mentions(in: text, of: participants.map { agent($0) }, excluding: excluding)
+    }
+
+    /// Agent ids @mentioned in `text`, forgiving the usual slips: `@lawyer`, `@ai-lawyer`,
+    /// `@aiLawyer`, `@AI_Lawyer`, or an unambiguous start such as `@acc`.
+    nonisolated static func mentions(in text: String, of participants: [Agent], excluding: String?) -> [String] {
         guard let regex = try? NSRegularExpression(pattern: "@([A-Za-z][A-Za-z0-9_-]*)") else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         var found: [String] = []
         for match in regex.matches(in: text, range: range) {
-            guard let r = Range(match.range(at: 1), in: text) else { continue }
-            let token = text[r].lowercased()
-            if let id = participants.first(where: {
-                agent($0).name.lowercased() == token || agent($0).plugin.lowercased() == token
-            }), id != excluding, !found.contains(id) {
-                found.append(id)
-            }
+            guard let r = Range(match.range(at: 1), in: text),
+                  let agent = resolveMention(String(text[r]), among: participants),
+                  agent.id != excluding, !found.contains(agent.id) else { continue }
+            found.append(agent.id)
         }
         return found
+    }
+
+    nonisolated static func resolveMention(_ token: String, among agents: [Agent]) -> Agent? {
+        func compact(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let t = compact(token)
+        guard !t.isEmpty else { return nil }
+        if let exact = agents.first(where: {
+            compact($0.name) == t || compact($0.plugin) == t || compact($0.title) == t
+        }) { return exact }
+        guard t.count >= 3 else { return nil }
+        let starts = agents.filter { compact($0.name).hasPrefix(t) || compact($0.plugin).hasPrefix(t) }
+        return starts.count == 1 ? starts[0] : nil
     }
 
     private func markSeen(_ agentID: String, in conversationID: UUID) {

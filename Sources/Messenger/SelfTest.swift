@@ -98,6 +98,10 @@ enum SelfTest {
         check(MentionController.match("l", in: team).map(\.name) == ["lawyer", "lead"], "@l → lawyer, lead")
         check(MentionController.match("ai-a", in: team).map(\.name) == ["accountant"], "@ai-a → accountant (by plugin)")
         check(MentionController.match("", in: team).count == 3, "@ alone lists everyone")
+        check(AppModel.mentions(in: "@aiaccountant hi", of: team, excluding: nil) == [accountant.id], "@aiaccountant is understood")
+        check(AppModel.mentions(in: "@AI_Lawyer and @acc", of: team, excluding: nil) == [lawyer.id, accountant.id], "@AI_Lawyer and @acc are understood")
+        check(AppModel.mentions(in: "@le", of: team, excluding: nil).isEmpty, "two letters don't guess")
+        check(AppModel.mentions(in: "@la", of: team, excluding: nil).isEmpty, "ambiguous starts don't guess")
 
         // 3. One tiny real call, no agent, in a temporary folder
         print("\n[3] Real call: claude -p \"Reply with exactly: pong\" (no agent, temp folder)")
