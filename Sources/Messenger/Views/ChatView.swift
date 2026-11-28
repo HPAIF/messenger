@@ -12,6 +12,18 @@ struct ChatView: View {
     /// Follow new text only while the founder is at the bottom (like a messenger).
     @State private var pinnedToBottom = true
     @State private var visibleIDs: Set<UUID> = []
+    /// Index of the first message on screen. Only the recent ones are shown; older ones load
+    /// when the founder scrolls to the top. nil until the chat has opened.
+    @State private var windowStart: Int?
+    /// The "New messages" line sits above this message (set when the chat opens).
+    @State private var unreadMarkerID: UUID?
+    @State private var markerHideTask: Task<Void, Never>?
+    /// The opening scroll has landed; before that nothing is marked read or paged in.
+    @State private var opened = false
+    @State private var loadingEarlier = false
+
+    nonisolated private static let pageSize = 30
+    private static let markerAnchor = "unread-marker"
 
     var body: some View {
         if let conversation = model.store.conversation(conversationID) {
@@ -82,7 +94,22 @@ struct ChatView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 40)
                         }
-                        ForEach(conversation.messages) { message in
+                        let start = min(windowStart ?? Self.initialStart(conversation), conversation.messages.count)
+                        if start > 0 {
+                            Button("Show earlier messages") { loadEarlier(conversation, proxy) }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                .frame(maxWidth: .infinity)
+                                .modifier(VisibilityTracker { visible in
+                                    if visible && opened { loadEarlier(conversation, proxy) }
+                                })
+                        }
+                        ForEach(conversation.messages[start...]) { message in
+                            if message.id == unreadMarkerID {
+                                UnreadDivider()
+                                    .id(Self.markerAnchor)
+                                    .transition(.opacity)
+                            }
                             MessageBubble(message: message, conversationID: conversationID)
                                 .id(message.id)
                                 .modifier(VisibilityTracker { visible in
@@ -98,6 +125,7 @@ struct ChatView: View {
                     .padding(16)
                 }
                 .modifier(BottomPinTracker(pinned: $pinnedToBottom))
+                .modifier(StartAtBottom())
                 .onAppear { initialScroll(conversation, proxy) }
                 .onChange(of: conversation.messages.count) {
                     if conversation.messages.last?.kind == .user {
@@ -105,6 +133,14 @@ struct ChatView: View {
                         scrollToBottom(proxy)
                     } else if pinnedToBottom {
                         scrollToBottom(proxy)
+                    }
+                }
+                .onChange(of: conversation.unreadCount) { _, count in
+                    if count == 0 {
+                        hideMarkerSoon()
+                    } else if unreadMarkerID == nil, opened, !pinnedToBottom || !NSApp.isActive {
+                        // New messages arrived while the founder was away or reading above.
+                        unreadMarkerID = conversation.firstUnreadID
                     }
                 }
                 .onChange(of: conversation.messages.last?.text) { if pinnedToBottom { scrollToBottom(proxy) } }
@@ -146,15 +182,64 @@ struct ChatView: View {
         .help(unread > 0 ? "\(unread) unread" : "Jump to the latest message")
     }
 
+    /// Opens at the last message read: the recent page of messages, extended back so the first
+    /// unread one and a few before it are included.
+    nonisolated static func initialStart(_ conversation: Conversation) -> Int {
+        let messages = conversation.messages
+        var start = max(0, messages.count - pageSize)
+        if let id = conversation.firstUnreadID, let index = messages.firstIndex(where: { $0.id == id }) {
+            start = min(start, max(0, index - 5))
+        }
+        return start
+    }
+
+    /// Opens with the last read message on screen and the "New messages" line below it, or at
+    /// the bottom when everything was read.
     private func initialScroll(_ conversation: Conversation, _ proxy: ScrollViewProxy) {
-        DispatchQueue.main.async {
-            if let first = conversation.firstUnreadID {
-                pinnedToBottom = false
-                proxy.scrollTo(first, anchor: .top)
+        windowStart = Self.initialStart(conversation)
+        unreadMarkerID = conversation.firstUnreadID
+        let hasUnread = unreadMarkerID != nil
+        pinnedToBottom = !hasUnread
+        let land = {
+            if hasUnread {
+                proxy.scrollTo(Self.markerAnchor, anchor: UnitPoint(x: 0.5, y: 0.3))
             } else {
-                pinnedToBottom = true
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+        }
+        Task { @MainActor in
+            land()
+            // Second pass once bubble heights are known.
+            try? await Task.sleep(for: .milliseconds(150))
+            land()
+            opened = true
+            markVisibleRead()
+        }
+    }
+
+    /// Adds the previous page above and keeps the founder's place.
+    private func loadEarlier(_ conversation: Conversation, _ proxy: ScrollViewProxy) {
+        guard !loadingEarlier else { return }
+        let start = min(windowStart ?? Self.initialStart(conversation), conversation.messages.count)
+        guard start > 0 else { return }
+        loadingEarlier = true
+        let keep = conversation.messages[start].id
+        windowStart = max(0, start - Self.pageSize)
+        DispatchQueue.main.async {
+            proxy.scrollTo(keep, anchor: .top)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { loadingEarlier = false }
+        }
+    }
+
+    /// Once every new message has been seen, the "New messages" line fades after a few seconds.
+    private func hideMarkerSoon() {
+        guard unreadMarkerID != nil else { return }
+        markerHideTask?.cancel()
+        markerHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled,
+                  model.store.conversation(conversationID)?.unreadCount == 0 else { return }
+            withAnimation(.easeOut(duration: 0.6)) { unreadMarkerID = nil }
         }
     }
 
@@ -164,7 +249,7 @@ struct ChatView: View {
 
     /// Messages count as read once they are on screen while the app is active.
     private func markVisibleRead() {
-        guard NSApp.isActive, !visibleIDs.isEmpty else { return }
+        guard opened, NSApp.isActive, !visibleIDs.isEmpty else { return }
         model.markRead(visibleIDs, in: conversationID)
     }
 
@@ -313,6 +398,7 @@ struct MessageBubble: View {
                         .buttonStyle(.plain)
                         .help("Open \(file.name)")
                     }
+                    MessageTime(date: message.date)
                 }
             }
         case .notice:
@@ -356,7 +442,10 @@ struct MessageBubble: View {
         return HStack(alignment: .top, spacing: 8) {
             AgentAvatar(agent: agent)
             VStack(alignment: .leading, spacing: 6) {
-                Text(agent.title).font(.caption.bold()).foregroundStyle(agent.color)
+                HStack(spacing: 6) {
+                    Text(agent.title).font(.caption.bold()).foregroundStyle(agent.color)
+                    if !message.isStreaming { MessageTime(date: message.date) }
+                }
 
                 if model.settings.showToolSteps && !message.activity.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
@@ -469,6 +558,61 @@ struct BottomPinTracker: ViewModifier {
                 } action: { _, nearBottom in
                     if userScrolling || nearBottom { pinned = nearBottom }
                 }
+        } else {
+            content
+        }
+    }
+}
+
+
+/// "New messages" line above the first unread message.
+struct UnreadDivider: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle().fill(Color.accentColor.opacity(0.5)).frame(height: 1)
+            Text("New messages")
+                .font(.caption.bold())
+                .foregroundStyle(Color.accentColor)
+                .fixedSize()
+            Rectangle().fill(Color.accentColor.opacity(0.5)).frame(height: 1)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// When a message was sent: "14:32" today, "Yesterday, 14:32", "Monday, 14:32" this week,
+/// "23 Nov, 14:32" this year, "23 Nov 2025, 14:32" before. Hover shows the full date.
+struct MessageTime: View {
+    let date: Date
+
+    var body: some View {
+        Text(Self.label(date))
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .help(date.formatted(date: .complete, time: .shortened))
+    }
+
+    nonisolated static func label(_ date: Date, now: Date = .now) -> String {
+        let calendar = Calendar.current
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDateInToday(date) { return time }
+        if calendar.isDateInYesterday(date) { return "Yesterday, \(time)" }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                           to: calendar.startOfDay(for: now)).day ?? 0
+        if days > 0 && days < 7 { return date.formatted(.dateTime.weekday(.wide)) + ", " + time }
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+            return date.formatted(.dateTime.day().month(.abbreviated)) + ", " + time
+        }
+        return date.formatted(.dateTime.day().month(.abbreviated).year()) + ", " + time
+    }
+}
+
+/// Starts a chat scrolled to the bottom without moving later (macOS 15+; older systems rely on
+/// the opening scroll).
+struct StartAtBottom: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
         } else {
             content
         }

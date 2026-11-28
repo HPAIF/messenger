@@ -337,6 +337,7 @@ final class AppModel {
             message.isStreaming = false
             message.status = nil
             message.error = errorText
+            message.date = Date()   // "sent" = when the reply was finished
             // Errors like "Not logged in" arrive as assistant text too; show them once.
             if let duplicatedText, message.text == duplicatedText { message.text = "" }
         }

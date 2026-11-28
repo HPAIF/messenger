@@ -68,6 +68,22 @@ enum SelfTest {
         let loaded = files.filter { (try? decoder.decode(Conversation.self, from: Data(contentsOf: $0))) != nil }
         check(loaded.count == files.count, "all \(files.count) saved conversation(s) load (\(loaded.count) loaded)")
 
+        // Chat opening: recent page only, extended back to the first unread message
+        print("\n[2c] Opening a chat")
+        var long = Conversation(title: "t", participants: ["a:a"])
+        for i in 0..<100 {
+            var m = Message(kind: .agent, agentID: "a:a", text: "m\(i)")
+            m.isRead = i < 60
+            long.messages.append(m)
+        }
+        check(ChatView.initialStart(long) == 55, "opens 5 messages above the first unread (start \(ChatView.initialStart(long)))")
+        for i in long.messages.indices { long.messages[i].isRead = true }
+        check(ChatView.initialStart(long) == 70, "all read: only the last 30 messages are loaded")
+        let now = Date()
+        check(MessageTime.label(now) == now.formatted(date: .omitted, time: .shortened), "today shows only the time")
+        check(MessageTime.label(now.addingTimeInterval(-86_400)).hasPrefix("Yesterday"), "yesterday is labelled")
+        check(MessageTime.label(now.addingTimeInterval(-400 * 86_400)).contains(String(Calendar.current.component(.year, from: now.addingTimeInterval(-400 * 86_400)))), "older messages show the year")
+
         // 3. One tiny real call, no agent, in a temporary folder
         print("\n[3] Real call: claude -p \"Reply with exactly: pong\" (no agent, temp folder)")
         guard let claude = ClaudeLocator.detect() else {
