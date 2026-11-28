@@ -473,8 +473,7 @@ struct MessageBubble: View {
                 }
 
                 if !visibleText.isEmpty {
-                    Text(markdown(visibleText))
-                        .textSelection(.enabled)
+                    MarkdownView(text: visibleText)
                 }
 
                 if message.isStreaming {
@@ -508,10 +507,6 @@ struct MessageBubble: View {
         }
     }
 
-    private func markdown(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    }
 }
 
 private struct AgentChipStyle: LabelStyle {

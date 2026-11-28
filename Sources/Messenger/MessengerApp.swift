@@ -7,6 +7,20 @@ enum Main {
         if CommandLine.arguments.contains("--selftest") {
             exit(SelfTest.runBlocking())
         }
+        // Developer check: `--render-markdown <file.md> <out.png>` draws a message to an image.
+        if let i = CommandLine.arguments.firstIndex(of: "--render-markdown"), CommandLine.arguments.count > i + 2 {
+            MainActor.assumeIsolated {
+                let source = (try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8)) ?? ""
+                let renderer = ImageRenderer(content: MarkdownView(text: source).padding(16).frame(width: 640)
+                    .background(Color.white).environment(\.colorScheme, .light))
+                renderer.scale = 2
+                if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                   let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 2]))
+                }
+            }
+            exit(0)
+        }
         MessengerApp.main()
     }
 }

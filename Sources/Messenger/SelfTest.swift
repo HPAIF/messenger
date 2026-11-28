@@ -103,6 +103,31 @@ enum SelfTest {
         check(AppModel.mentions(in: "@le", of: team, excluding: nil).isEmpty, "two letters don't guess")
         check(AppModel.mentions(in: "@la", of: team, excluding: nil).isEmpty, "ambiguous starts don't guess")
 
+        // Tables and other blocks in agent messages
+        print("\n[2e] Tables in messages")
+        let sample = """
+        **Year-1 tax, by yearly revenue:**
+
+        | Revenue (AMD) | Turnover tax at 1% | General regime |
+        |---|---:|---|
+        | 3M | 30,000 | 600,000 VAT + 18% of profit |
+        | 12M | 120,000 |
+        After the table.
+        ```
+        let x = 1
+        ```
+        """
+        let blocks = MarkdownParser.parse(sample)
+        check(blocks.count == 4, "text, table, text, code (got \(blocks.count) blocks)")
+        if blocks.count > 1, case .table(let header, let alignments, let rows) = blocks[1] {
+            check(header == ["Revenue (AMD)", "Turnover tax at 1%", "General regime"], "table header")
+            check(alignments == [.leading, .trailing, .leading], "column alignment from ---:")
+            check(rows.count == 2 && rows[1] == ["12M", "120,000", ""], "rows, short rows padded")
+        } else {
+            check(false, "table recognised")
+        }
+        check(MarkdownParser.parse("a | b is not a table").count == 1, "a stray | is plain text")
+
         // 3. One tiny real call, no agent, in a temporary folder
         print("\n[3] Real call: claude -p \"Reply with exactly: pong\" (no agent, temp folder)")
         guard let claude = ClaudeLocator.detect() else {
