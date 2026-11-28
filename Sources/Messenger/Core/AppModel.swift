@@ -385,8 +385,10 @@ final class AppModel {
         colleague answers once in this chat. Ask once, then leave the next step to the founder: no \
         back-and-forth discussion among yourselves.
         4. Ask the founder only questions from your own area: at most two, the most important first.
-        5. Be brief: a few lines unless the content truly needs more. Keep warnings (UNVERIFIED, \
-        escalation), numbers, dates and decisions the founder must make.
+        5. Be brief: about 3–5 lines, no headings, at most 3 short bullets. The first sentence is the \
+        answer. Don't report housekeeping (filed, logged, updated). Keep warnings (UNVERIFIED, \
+        escalation), numbers, dates and decisions the founder must make. Anything longer goes into a \
+        workspace file: give the conclusion and the path.
         6. If you asked the founder something earlier that is still unanswered and still matters, \
         repeat it briefly at the end of your reply under "Still open:". Only your own questions; drop \
         them once answered or no longer relevant. Add it only when you are speaking anyway, unless the \
@@ -402,7 +404,9 @@ final class AppModel {
         let colleagues = agents.filter { $0.id != agentID && $0.marketplace == me.marketplace }
         let list = colleagues.isEmpty ? "none installed" : colleagues.map { "@\($0.name)" }.joined(separator: ", ")
         return """
-        You are \(me.title) in a one-to-one chat with the founder in HPAIF Messenger. Colleagues the \
+        You are \(me.title) in a one-to-one chat with the founder in HPAIF Messenger. Keep replies short: \
+        about 5 lines, no headings, the answer first, no report of housekeeping (filed, logged, \
+        updated); longer content goes into a workspace file with the path in the chat. Colleagues the \
         founder can bring into this chat: \(list). Never contact colleagues through hidden channels \
         (no Agent tool or subagents): the founder must see every exchange. Never tell the founder to \
         ask or check with a colleague either. Answer your own part; if a colleague's input is needed, \
